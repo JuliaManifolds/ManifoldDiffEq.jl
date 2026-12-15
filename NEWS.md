@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.10] - 2026-12-15
+
+### Added
+
+* Support for `stage_limiter` and `step_limiter` keyword arguments of `solve` in all algorithms.
+
+### Fixed
+
+* Lie group algorithms (`ManifoldLieEuler`, `RKMK4`) now correctly recompute the FSAL derivative
+  after the state is modified, for example by a step limiter or a callback.
+
+* Compatibility with `OrdinaryDiffEqCore` v4.20 (new `DEOptions` and `ODEIntegrator` fields).
+  The lower compat bound of `OrdinaryDiffEqCore` was raised to v4.20.
+
+* `CG2_3`, `CG3` and `CG4a` passed wrong times (`t_from = t`, `t_to = t + c2h`) to the vector
+  transport operator when transporting the second stage vector to the third stage point.
+  The correct times `t + c2h` and `t + c3h` are now used. Additionally, in `CG2`, `CG2_3`,
+  `CG3` and `CG4a` vectors transported to the point being updated in the final step update
+  now use `t_to = t + dt` instead of `t`. This only affects custom time-dependent vector
+  transport operators.
+
 ## [0.2.9] - 2026-05-12
 
 ### Changed

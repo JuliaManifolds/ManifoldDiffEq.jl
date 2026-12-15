@@ -55,6 +55,7 @@ function perform_step!(integrator, cache::ManifoldLieEulerCache, repeat_step = f
     X = f(u, p, t)
     k = diff_group_apply(alg.action, cache.id, u, X)
     retract_fused!(base_manifold(alg.action), u, u, k, dt, alg.retraction_method)
+    integrator.opts.stage_limiter!(u, integrator, p, t + dt)
     return integrator.stats.nf += 1
 end
 
@@ -142,36 +143,29 @@ function perform_step!(integrator, cache::RKMK4Cache, repeat_step = false)
     G = base_lie_group(action)
     GA = LieAlgebra(G)
     M = base_manifold(action)
+    stage_limiter! = integrator.opts.stage_limiter!
     k₁ = dt * f(u, p, t)
     Q₁ = k₁
     u₂ = Q₁ / 2
-    k₂ =
-        dt * f(
-        retract(M, u, diff_group_apply(action, cache.id, u, u₂), alg.retraction_method),
-        p,
-        t + dt / 2,
-    )
+    p₂ = retract(M, u, diff_group_apply(action, cache.id, u, u₂), alg.retraction_method)
+    stage_limiter!(p₂, integrator, p, t + dt / 2)
+    k₂ = dt * f(p₂, p, t + dt / 2)
     Q₂ = k₂ - k₁
     u₃ = Q₁ / 2 + Q₂ / 2 - lie_bracket(GA, Q₁, Q₂) / 8
-    k₃ =
-        dt * f(
-        retract(M, u, diff_group_apply(action, cache.id, u, u₃), alg.retraction_method),
-        p,
-        t + dt / 2,
-    )
+    p₃ = retract(M, u, diff_group_apply(action, cache.id, u, u₃), alg.retraction_method)
+    stage_limiter!(p₃, integrator, p, t + dt / 2)
+    k₃ = dt * f(p₃, p, t + dt / 2)
     Q₃ = k₃ - k₂
     u₄ = Q₁ + Q₂ + Q₃
-    k₄ =
-        dt * f(
-        retract(M, u, diff_group_apply(action, cache.id, u, u₄), alg.retraction_method),
-        p,
-        t + dt,
-    )
+    p₄ = retract(M, u, diff_group_apply(action, cache.id, u, u₄), alg.retraction_method)
+    stage_limiter!(p₄, integrator, p, t + dt)
+    k₄ = dt * f(p₄, p, t + dt)
     Q₄ = k₄ - 2 * k₂ + k₁
     v = Q₁ + Q₂ + Q₃ / 3 + Q₄ / 6 - lie_bracket(GA, Q₁, Q₂) / 6 - lie_bracket(GA, Q₁, Q₄) / 12
 
     X = diff_group_apply(action, cache.id, u, v)
     retract!(base_manifold(alg.action), u, u, X, alg.retraction_method)
+    stage_limiter!(u, integrator, p, t + dt)
 
     return integrator.stats.nf += 1
 end
@@ -189,4 +183,23 @@ function initialize!(integrator, cache::RKMK4Cache)
     # Avoid undefined entries if k is an array of arrays
     integrator.fsallast = zero.(integrator.fsalfirst)
     return integrator.k[1] = integrator.fsalfirst
+end
+
+# Recompute `fsalfirst` after `u` was modified (for example by a step limiter or
+# a callback). The generic implementation would store the Lie algebra element
+# returned by `f` instead of the corresponding tangent vector on the manifold.
+function OrdinaryDiffEqCore.reset_fsal!(
+        integrator,
+        cache::Union{ManifoldLieEulerCache, RKMK4Cache},
+    )
+    @unpack t, u, f, p, alg = integrator
+    OrdinaryDiffEqCore.increment_nf!(integrator.stats, 1)
+    X = f(u, p, t)
+    copyto!(
+        base_manifold(alg.action),
+        integrator.fsalfirst,
+        u,
+        diff_group_apply(alg.action, cache.id, u, X),
+    )
+    return nothing
 end

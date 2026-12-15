@@ -253,6 +253,141 @@ end
         sol = solve(prob, alg; abstol = 0.1, reltol = 0.3)
     end
 
+    @testset "limiters" begin
+        M = Sphere(2)
+        A = FrozenManifoldDiffEqOperator{Float64}() do u, p, t
+            return cross(u, [1.0, 0.0, 0.0])
+        end
+        u0 = [0.0, 1.0, 0.0]
+        prob = ManifoldODEProblem(A, u0, (0, 1.0), M)
+        dt = 1 / 8
+        nsteps = 8
+
+        action = GroupAction(SpecialOrthogonalGroup(3), M, LeftMultiplicationGroupAction())
+        A_lie = LieManifoldDiffEqOperator{Float64}() do u, p, t
+            return hat(SpecialOrthogonalGroup(3), Matrix(I(3)), cross(u, [1.0, 0.0, 0.0]))
+        end
+        prob_lie = ManifoldODEProblem(A_lie, u0, (0, 1.0), M)
+
+        # (problem, algorithm, number of stages)
+        cases = [
+            (prob, manifold_to_alg_me(M), 1),
+            (prob, manifold_to_alg_cg2(M), 2),
+            (prob, manifold_to_alg_cg23(M), 3),
+            (prob, manifold_to_alg_cg3(M), 3),
+            (prob, manifold_to_alg_cg4a(M), 5),
+            (prob_lie, manifold_to_alg_lie_euler(M, action), 1),
+            (prob_lie, manifold_to_alg_rkmk4(M, action), 4),
+        ]
+        for (pr, alg, nstages) in cases
+            @testset "$(nameof(typeof(alg)))" begin
+                @test ManifoldDiffEq.OrdinaryDiffEqCore.has_stage_limiter(alg)
+                sol_ref = solve(pr, alg; dt = dt, adaptive = false)
+
+                # stage limiter is called once per stage
+                ncalls = Ref(0)
+                counting_limiter!(u, integrator, p, t) = (ncalls[] += 1; nothing)
+                sol = solve(pr, alg; dt = dt, adaptive = false, stage_limiter = counting_limiter!)
+                @test ncalls[] == nstages * nsteps
+                @test sol.u ≈ sol_ref.u
+
+                # stage limiter modifies stage points
+                freeze!(u, integrator, p, t) = copyto!(u, u0)
+                sol = solve(pr, alg; dt = dt, adaptive = false, stage_limiter = freeze!)
+                @test all(u -> u ≈ u0, sol.u)
+
+                # step limiter is called once per accepted step and modifies the solution
+                ncalls[] = 0
+                sol = solve(pr, alg; dt = dt, adaptive = false, step_limiter = counting_limiter!)
+                @test ncalls[] == nsteps
+                @test sol.u ≈ sol_ref.u
+                sol = solve(pr, alg; dt = dt, adaptive = false, step_limiter = freeze!)
+                @test all(u -> u ≈ u0, sol.u)
+
+                # projection does not change a solution that stays on the manifold
+                project_limiter!(u, integrator, p, t) = embed_project!(M, u, u)
+                sol = solve(
+                    pr, alg; dt = dt, adaptive = false,
+                    stage_limiter = project_limiter!, step_limiter = project_limiter!,
+                )
+                @test sol.u ≈ sol_ref.u
+            end
+        end
+
+        @testset "adaptive CG2_3" begin
+            alg = manifold_to_alg_cg23(M)
+            project_limiter!(u, integrator, p, t) = embed_project!(M, u, u)
+            sol_ref = solve(prob, alg)
+            sol = solve(prob, alg; stage_limiter = project_limiter!, step_limiter = project_limiter!)
+            @test sol.t ≈ sol_ref.t
+            @test sol.u ≈ sol_ref.u
+        end
+    end
+
+    @testset "vector transport times" begin
+        # Records every evaluation of the vector field and every vector transport, to check
+        # that `t_from` is the time at which the transported vector was evaluated and that
+        # vectors transported to an intermediate stage point use the time of that stage.
+        struct RecordingTransport <: ManifoldDiffEq.AbstractVectorTransportOperator
+            log::Vector{Any}
+        end
+        function (vto::RecordingTransport)(M, p, X, q, params, t_from, t_to)
+            push!(vto.log, (:vt, copy(X), t_from, t_to))
+            return vector_transport_to(M, p, X, q)
+        end
+
+        M = Sphere(2)
+        u0 = [0.0, 1.0, 0.0]
+        dt = 0.25
+        # (algorithm, number of stages, solver keyword arguments)
+        cases = [
+            (manifold_to_alg_cg2(M), 2, (; adaptive = false)),
+            (manifold_to_alg_cg23(M), 3, (; adaptive = false)),
+            # large tolerances so that the single step is accepted; covers the error estimate
+            (manifold_to_alg_cg23(M), 3, (; adaptive = true, abstol = 1.0e3, reltol = 1.0e3)),
+            (manifold_to_alg_cg3(M), 3, (; adaptive = false)),
+            (manifold_to_alg_cg4a(M), 5, (; adaptive = false)),
+        ]
+        for (alg, nstages, kwargs) in cases
+            @testset "$(nameof(typeof(alg))), $(kwargs)" begin
+                log = Any[]
+                A = FrozenManifoldDiffEqOperator{Float64}(
+                    function (u, p, t)
+                        X = (1 + t) * cross(u, [1.0, 0.0, 0.0])
+                        push!(log, (:f, copy(X), t))
+                        return X
+                    end,
+                    RecordingTransport(log),
+                )
+                # a single step from 0 to dt
+                prob = ManifoldODEProblem(A, u0, (0.0, dt), M)
+                sol = solve(prob, alg; dt = dt, kwargs...)
+                @test sol.t ≈ [0.0, dt]
+                # skip the initial FSAL evaluation
+                events = log[2:end]
+                @test count(e -> e[1] === :f, events) == nstages
+                last_f = findlast(e -> e[1] === :f, events)
+                n_final = 0
+                for (i, e) in enumerate(events)
+                    e[1] === :vt || continue
+                    _, X, t_from, t_to = e
+                    src = findlast(ev -> ev[1] === :f && isapprox(ev[2], X), events[1:(i - 1)])
+                    @test src !== nothing && events[src][3] ≈ t_from
+                    if i < last_f
+                        # transport to an intermediate stage point
+                        next_f = findnext(ev -> ev[1] === :f, events, i + 1)
+                        @test events[next_f][3] ≈ t_to
+                    else
+                        # transport during the final update from t to t + dt
+                        n_final += 1
+                        @test t_to ≈ dt
+                    end
+                end
+                @test n_final > 0
+            end
+        end
+    end
+
     @testset "saveat" begin
         M = Sphere(2)
         alg = ManifoldDiffEq.CG2_3(M, ExponentialRetraction())

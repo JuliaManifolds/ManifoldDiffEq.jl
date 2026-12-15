@@ -70,12 +70,15 @@ function perform_step!(integrator, cache::CG2Cache, repeat_step = false)
     @unpack t, dt, uprev, u, f, p, alg = integrator
 
     M = alg.manifold
+    stage_limiter! = integrator.opts.stage_limiter!
     f(cache.X1, u, p, t)
     dt2 = dt / 2
     retract_fused!(M, cache.X2u, u, cache.X1, dt2, alg.retraction_method)
+    stage_limiter!(cache.X2u, integrator, p, t + dt2)
     f(cache.X2, cache.X2u, p, t + dt2)
-    k2t = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + dt2, t)
+    k2t = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + dt2, t + dt)
     retract_fused!(M, u, u, k2t, dt, alg.retraction_method)
+    stage_limiter!(u, integrator, p, t + dt)
 
     return integrator.stats.nf += 2
 end
@@ -169,6 +172,7 @@ end
 function perform_step!(integrator, cache::CG2_3Cache, repeat_step = false)
     @unpack t, dt, uprev, u, f, p, alg = integrator
     M = alg.manifold
+    stage_limiter! = integrator.opts.stage_limiter!
 
     f(cache.X1, u, p, t)
     c2h = (3 // 4) * dt
@@ -183,27 +187,32 @@ function perform_step!(integrator, cache::CG2_3Cache, repeat_step = false)
     b2hat = (-2 // 3) * dt
     b3hat = (24 // 17) * dt
     retract_fused!(M, cache.X2u, u, cache.X1, a21h, alg.retraction_method)
+    stage_limiter!(cache.X2u, integrator, p, t + c2h)
     f(cache.X2, cache.X2u, p, t + c2h)
     retract_fused!(M, cache.X3u, u, cache.X1, a31h, alg.retraction_method)
-    k2tk3u = f.f.operator_vector_transport(M, cache.X2u, cache.X2, cache.X3u, p, t, t + c2h)
+    k2tk3u = f.f.operator_vector_transport(
+        M, cache.X2u, cache.X2, cache.X3u, p, t + c2h, t + c3h
+    )
     retract_fused!(M, cache.X3u, cache.X3u, k2tk3u, a32h, alg.retraction_method)
+    stage_limiter!(cache.X3u, integrator, p, t + c3h)
     f(cache.X3, cache.X3u, p, t + c3h)
     if integrator.opts.adaptive
         copyto!(M, cache.uhat, u)
     end
 
     retract_fused!(M, u, u, cache.X1, b1, alg.retraction_method)
-    X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + c2h, t)
+    X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + c2h, t + dt)
     retract_fused!(M, u, u, X2tu, b2, alg.retraction_method)
-    X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, u, p, t + c3h, t)
+    X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, u, p, t + c3h, t + dt)
     retract_fused!(M, u, u, X3tu, b3, alg.retraction_method)
+    stage_limiter!(u, integrator, p, t + dt)
 
     if integrator.opts.adaptive
         uhat = cache.uhat
         retract_fused!(M, uhat, uhat, cache.X1, b1hat, alg.retraction_method)
-        X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, uhat, p, t + c2h, t)
+        X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, uhat, p, t + c2h, t + dt)
         retract_fused!(M, uhat, uhat, X2tu, b2hat, alg.retraction_method)
-        X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, uhat, p, t + c3h, t)
+        X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, uhat, p, t + c3h, t + dt)
         retract_fused!(M, uhat, uhat, X3tu, b3hat, alg.retraction_method)
 
         eest = calculate_eest(
@@ -291,6 +300,7 @@ end
 function perform_step!(integrator, cache::CG3Cache, repeat_step = false)
     @unpack t, dt, uprev, u, f, p, alg = integrator
     M = alg.manifold
+    stage_limiter! = integrator.opts.stage_limiter!
 
     f(cache.X1, u, p, t)
     c2h = (3 // 4) * dt
@@ -302,17 +312,22 @@ function perform_step!(integrator, cache::CG3Cache, repeat_step = false)
     b2 = (-2 // 3) * dt
     b3 = (24 // 17) * dt
     retract_fused!(M, cache.X2u, u, cache.X1, a21h, alg.retraction_method)
+    stage_limiter!(cache.X2u, integrator, p, t + c2h)
     f(cache.X2, cache.X2u, p, t + c2h)
     retract_fused!(M, cache.X3u, u, cache.X1, a31h, alg.retraction_method)
-    k2tk3u = f.f.operator_vector_transport(M, cache.X2u, cache.X2, cache.X3u, p, t, t + c2h)
+    k2tk3u = f.f.operator_vector_transport(
+        M, cache.X2u, cache.X2, cache.X3u, p, t + c2h, t + c3h
+    )
     retract_fused!(M, cache.X3u, cache.X3u, k2tk3u, a32h, alg.retraction_method)
+    stage_limiter!(cache.X3u, integrator, p, t + c3h)
     f(cache.X3, cache.X3u, p, t + c3h)
 
     retract_fused!(M, u, u, cache.X1, b1, alg.retraction_method)
-    X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + c2h, t)
+    X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + c2h, t + dt)
     retract_fused!(M, u, u, X2tu, b2, alg.retraction_method)
-    X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, u, p, t + c3h, t)
+    X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, u, p, t + c3h, t + dt)
     retract_fused!(M, u, u, X3tu, b3, alg.retraction_method)
+    stage_limiter!(u, integrator, p, t + dt)
 
     return integrator.stats.nf += 3
 end
@@ -399,6 +414,7 @@ function perform_step!(integrator, cache::CG4aCache, repeat_step = false)
     M = alg.manifold
 
     Tdt = typeof(t)
+    stage_limiter! = integrator.opts.stage_limiter!
 
     f(cache.X1, u, p, t)
     c2h = Tdt(0.8177227988124852) * dt
@@ -422,11 +438,15 @@ function perform_step!(integrator, cache::CG4aCache, repeat_step = false)
     b5 = Tdt(0.3322195591068374) * dt
 
     retract_fused!(M, cache.X2u, u, cache.X1, a21h, alg.retraction_method)
+    stage_limiter!(cache.X2u, integrator, p, t + c2h)
     f(cache.X2, cache.X2u, p, t + c2h)
 
     retract_fused!(M, cache.X3u, u, cache.X1, a31h, alg.retraction_method)
-    k2tk3u = f.f.operator_vector_transport(M, cache.X2u, cache.X2, cache.X3u, p, t, t + c2h)
+    k2tk3u = f.f.operator_vector_transport(
+        M, cache.X2u, cache.X2, cache.X3u, p, t + c2h, t + c3h
+    )
     retract_fused!(M, cache.X3u, cache.X3u, k2tk3u, a32h, alg.retraction_method)
+    stage_limiter!(cache.X3u, integrator, p, t + c3h)
     f(cache.X3, cache.X3u, p, t + c3h)
 
     retract_fused!(M, cache.X4u, u, cache.X1, a41h, alg.retraction_method)
@@ -450,6 +470,7 @@ function perform_step!(integrator, cache::CG4aCache, repeat_step = false)
         t + c4h,
     )
     retract_fused!(M, cache.X4u, cache.X4u, k3tk4u, a43h, alg.retraction_method)
+    stage_limiter!(cache.X4u, integrator, p, t + c4h)
     f(cache.X4, cache.X4u, p, t + c4h)
 
     retract_fused!(M, cache.X5u, u, cache.X1, a51h, alg.retraction_method)
@@ -483,17 +504,19 @@ function perform_step!(integrator, cache::CG4aCache, repeat_step = false)
         t + c5h,
     )
     retract_fused!(M, cache.X5u, cache.X5u, k4tk5u, a54h, alg.retraction_method)
+    stage_limiter!(cache.X5u, integrator, p, t + c5h)
     f(cache.X5, cache.X5u, p, t + c5h)
 
     retract_fused!(M, u, u, cache.X1, b1, alg.retraction_method)
-    X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + c2h, t)
+    X2tu = f.f.operator_vector_transport(M, cache.X2u, cache.X2, u, p, t + c2h, t + dt)
     retract_fused!(M, u, u, X2tu, b2, alg.retraction_method)
-    X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, u, p, t + c3h, t)
+    X3tu = f.f.operator_vector_transport(M, cache.X3u, cache.X3, u, p, t + c3h, t + dt)
     retract_fused!(M, u, u, X3tu, b3, alg.retraction_method)
-    X4tu = f.f.operator_vector_transport(M, cache.X4u, cache.X4, u, p, t + c4h, t)
+    X4tu = f.f.operator_vector_transport(M, cache.X4u, cache.X4, u, p, t + c4h, t + dt)
     retract_fused!(M, u, u, X4tu, b4, alg.retraction_method)
-    X5tu = f.f.operator_vector_transport(M, cache.X5u, cache.X5, u, p, t + c5h, t)
+    X5tu = f.f.operator_vector_transport(M, cache.X5u, cache.X5, u, p, t + c5h, t + dt)
     retract_fused!(M, u, u, X5tu, b5, alg.retraction_method)
+    stage_limiter!(u, integrator, p, t + dt)
 
     return integrator.stats.nf += 5
 end

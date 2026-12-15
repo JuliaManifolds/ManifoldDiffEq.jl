@@ -73,10 +73,20 @@ using SimpleUnPack
     abstract type AbstractManifoldDiffEqAlgorithm end
 
 A subtype of `OrdinaryDiffEqAlgorithm` for manifold-aware algorithms.
+
+All such algorithms support the `stage_limiter` and `step_limiter` keyword arguments of
+`solve`. Both are functions of the form `limiter!(u, integrator, p, t)` that may modify the
+point `u` in place. `stage_limiter` is applied to each stage point (just before the vector
+field is evaluated there) and to the final point of each step, and `step_limiter` is
+applied once to each accepted step. A typical use is projecting `u` back onto the manifold,
+for example `(u, integrator, p, t) -> embed_project!(M, u, u)`.
 """
 abstract type AbstractManifoldDiffEqAlgorithm <: OrdinaryDiffEqAlgorithm end
 
 isadaptive(::AbstractManifoldDiffEqAlgorithm) = false
+
+# all manifold algorithms apply `stage_limiter` (passed to `solve`) to their stage points
+OrdinaryDiffEqCore.has_stage_limiter(::AbstractManifoldDiffEqAlgorithm) = true
 
 """
     AbstractManifoldDiffEqAdaptiveAlgorithm <: AbstractManifoldDiffEqAlgorithm
@@ -240,6 +250,8 @@ Base.@constprop :aggressive function SciMLBase.__init(
         maxiters = OrdinaryDiffEqCore.anyadaptive(alg) ? 1000000 : typemax(Int),
         internalnorm = ODE_DEFAULT_NORM,
         internalopnorm = opnorm,
+        stage_limiter = OrdinaryDiffEqCore.trivial_limiter!,
+        step_limiter = OrdinaryDiffEqCore.trivial_limiter!,
         isoutofdomain = ODE_DEFAULT_ISOUTOFDOMAIN,
         unstable_check = ODE_DEFAULT_UNSTABLE_CHECK,
         verbose = SciMLLogging.Standard(),
@@ -247,6 +259,7 @@ Base.@constprop :aggressive function SciMLBase.__init(
         dense_errors = false,
         advance_to_tstop = false,
         stop_at_next_tstop = false,
+        resume_dt_after_tstop = false,
         initialize_save = true,
         progress = false,
         progress_steps = 1000,
@@ -468,10 +481,12 @@ Base.@constprop :aggressive function SciMLBase.__init(
     internalnorm = ODE_DEFAULT_NORM
     save_discretes = true
 
-    controller_cache = OrdinaryDiffEqCore.setup_controller_cache(_alg, nothing, controller)
     _tstops_cache = tstops
 
     verbose_spec = OrdinaryDiffEqCore._process_verbose_param(verbose)
+    stage_limiter!, step_limiter! = OrdinaryDiffEqCore.resolve_stage_step_limiters(
+        _alg, stage_limiter, step_limiter, verbose_spec
+    )
 
     opts = DEOptions{
         typeof(abstol_internal), typeof(reltol_internal),
@@ -486,7 +501,7 @@ Base.@constprop :aggressive function SciMLBase.__init(
         typeof(save_idxs),
         typeof(maxiters), typeof(_tstops_cache),
         typeof(saveat), typeof(d_discontinuities), typeof(verbose_spec),
-        typeof(delta),
+        typeof(delta), typeof(stage_limiter!), typeof(step_limiter!),
     }(
         maxiters, save_everystep,
         adaptive, abstol_internal,
@@ -506,7 +521,7 @@ Base.@constprop :aggressive function SciMLBase.__init(
         progress_message,
         progress_id,
         timeseries_errors,
-        dense_errors, delta, dense,
+        dense_errors, delta, stage_limiter!, step_limiter!, dense,
         save_on, save_start,
         save_end, save_noise, save_discretes, save_end_user,
         callbacks_internal,
@@ -572,7 +587,17 @@ Base.@constprop :aggressive function SciMLBase.__init(
     _rng = Random.default_rng()
     next_step_tstop = false
     tstop_target = zero(t)
+    dt_before_tstop = tType(_dt)
     reinitialize = true
+
+    # Discontinuity-handling problems are not supported for manifold callbacks.
+    disco_probs = SciMLBase.IntervalNonlinearProblem[]
+    controller_cache = OrdinaryDiffEqCore.setup_controller_cache(
+        _alg, cache, controller, EEstT, disco_probs
+    )
+    is_disco_step = false
+    disco_checkpoint = zero(t)
+    OrdinaryDiffEqCore.set_EEst!(controller_cache, EEst)
 
     integrator = ODEIntegrator{
         typeof(_alg), isinplace(prob), uType, typeof(du),
@@ -596,14 +621,15 @@ Base.@constprop :aggressive function SciMLBase.__init(
         callback_cache,
         kshortsize, force_stepfail,
         last_stepfail,
-        just_hit_tstop, next_step_tstop, tstop_target, do_error_check,
+        just_hit_tstop, next_step_tstop, tstop_target, dt_before_tstop,
+        resume_dt_after_tstop, do_error_check,
         event_last_time,
         vector_event_last_time,
         last_event_error, accept_step,
         isout, reeval_fsal,
         derivative_discontinuity, reinitialize, isdae,
         opts, stats, initializealg, differential_vars,
-        fsalfirst, fsallast, _rng,
+        fsalfirst, fsallast, _rng, is_disco_step, disco_checkpoint,
         W, P, sqdt,
         noise, c, rate_constants
     )
