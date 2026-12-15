@@ -60,6 +60,7 @@ function perform_step!(integrator, ::ManifoldEulerCache, repeat_step = false)
         integrator.dt,
         alg.retraction_method,
     )
+    integrator.opts.stage_limiter!(u, integrator, integrator.p, t + integrator.dt)
 
     return integrator.stats.nf += 1
 end
