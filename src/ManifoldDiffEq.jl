@@ -599,6 +599,15 @@ Base.@constprop :aggressive function SciMLBase.__init(
     disco_checkpoint = zero(t)
     OrdinaryDiffEqCore.set_EEst!(controller_cache, EEst)
 
+    singular_stepfail = false
+    tspan_end = tType(tspan[end])
+    saveat_allows_endpoint = OrdinaryDiffEqCore._saveat_allows_endpoint(saveat)
+    callback_finalization_started = false
+    callback_initialization_count = Int32(0)
+    # restart buffers are only needed for DAE initialization and discrete storage,
+    # which manifold problems don't support
+    restart_buffers = nothing
+
     integrator = ODEIntegrator{
         typeof(_alg), isinplace(prob), uType, typeof(du),
         tType, typeof(p), typeof(eigen_est),
@@ -609,18 +618,19 @@ Base.@constprop :aggressive function SciMLBase.__init(
         typeof(initializealg), typeof(differential_vars),
         typeof(controller_cache), typeof(_rng),
         typeof(W), typeof(P), typeof(sqdt),
-        typeof(noise), typeof(c), typeof(rate_constants),
+        typeof(noise), typeof(c), typeof(rate_constants), typeof(restart_buffers),
     }(
         sol, u, du, k, t, tType(_dt), f, p,
-        uprev, uprev2, duprev, tprev,
+        uprev, uprev2, duprev, tprev, tspan_end, saveat_allows_endpoint,
         _alg, dtcache, dtchangeable,
+        callback_finalization_started, callback_initialization_count,
         dtpropose, tdir, eigen_est,
         controller_cache,
         success_iter,
         iter, saveiter, saveiter_dense, cache,
         callback_cache,
         kshortsize, force_stepfail,
-        last_stepfail,
+        last_stepfail, singular_stepfail,
         just_hit_tstop, next_step_tstop, tstop_target, dt_before_tstop,
         resume_dt_after_tstop, do_error_check,
         event_last_time,
@@ -631,7 +641,7 @@ Base.@constprop :aggressive function SciMLBase.__init(
         opts, stats, initializealg, differential_vars,
         fsalfirst, fsallast, _rng, is_disco_step, disco_checkpoint,
         W, P, sqdt,
-        noise, c, rate_constants
+        noise, c, rate_constants, restart_buffers
     )
 
     if initialize_integrator
